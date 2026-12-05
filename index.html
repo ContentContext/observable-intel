@@ -1044,67 +1044,133 @@ function renderAI(){const box=$('iai');if(!box)return;const ai=invState.ai;box.h
  const b=$('aiBtn');if(b)b.textContent=ai&&ai.state==='done'?'Ask Strata again':ai&&ai.state==='error'?'Try again':'Ask Strata';}
 
 /* ---------- fact sheet: the current view as a PDF ---------- */
-let pdfLib=null;
+let pdfLib=null,pdfFonts=null;
 function loadPdf(){if(window.jspdf)return Promise.resolve(window.jspdf);if(pdfLib)return pdfLib;
  pdfLib=new Promise((ok,no)=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';sc.onload=()=>ok(window.jspdf);sc.onerror=()=>{pdfLib=null;no(new Error('load'))};document.head.appendChild(sc)});return pdfLib}
-async function factSheet(){
- const b=$('pdfBtn');const label=b.textContent;b.disabled=true;b.textContent='Preparing…';
- try{const{jsPDF}=await loadPdf();const doc=buildSheet(jsPDF);const name=`strata-fact-sheet-${invState.t.pins.map(p=>p.e.name).join('-').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60)}.pdf`;
+function loadFonts(){ // Figtree for the fact sheet; falls back to Helvetica if the files can't be reached
+ if(pdfFonts)return pdfFonts;
+ const b64=buf=>{let s='';const u=new Uint8Array(buf);for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)};
+ pdfFonts=Promise.all([300,400,600].map(w=>fetch(`fonts/figtree-${w}.ttf`).then(r=>{if(!r.ok)throw 0;return r.arrayBuffer()}).then(x=>[w,b64(x)]))).catch(()=>null);return pdfFonts}
+const PDF_LAYOUTS={A:'Margin notes',B:'Dossier',C:'Strata bands'};
+async function factSheet(layout){
+ layout=PDF_LAYOUTS[layout]?layout:(st.pdfLayout||'A');
+ const b=$('pdfBtn');const label=b?b.textContent:'';if(b){b.disabled=true;b.textContent='Preparing…'}
+ try{const[{jsPDF},fonts]=await Promise.all([loadPdf(),loadFonts()]);const doc=buildSheet(jsPDF,layout,fonts);
+  const name=`strata-fact-sheet-${invState.t.pins.map(p=>p.e.name).join('-').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60)}.pdf`;
   try{doc.save(name)}catch(e){window.open(doc.output('bloburl'),'_blank')}
-  b.textContent='Downloaded';setTimeout(()=>{b.textContent=label;b.disabled=false},1800)}
- catch(e){b.textContent='Could not prepare the PDF';setTimeout(()=>{b.textContent=label;b.disabled=false},2600)}
+  if(b){b.textContent='Downloaded';setTimeout(()=>{b.textContent=label;b.disabled=false},1800)}}
+ catch(e){if(b){b.textContent='Could not prepare the PDF';setTimeout(()=>{b.textContent=label;b.disabled=false},2600)}}
 }
-function buildSheet(jsPDF){
+window.__factSheet=factSheet;
+function buildSheet(jsPDF,layout,fonts){
  const{t,sig,qs,ai}=invState,qsorted=invState.qsorted||qs;
- const doc=new jsPDF({unit:'mm',format:'a4'}),W=210,H=297,M=18,TW=W-2*M;let y=M;
+ const doc=new jsPDF({unit:'mm',format:'a4'}),W=210,H=297;
+ let FF='helvetica';
+ if(fonts){fonts.forEach(([w,d])=>{doc.addFileToVFS(`figtree-${w}.ttf`,d);doc.addFont(`figtree-${w}.ttf`,'Figtree',w===600?'bold':w===300?'light':'normal')});FF='Figtree'}
+ const font=st=>doc.setFont(FF,FF==='helvetica'&&st==='light'?'normal':st);
  const clean=x=>String(x==null?'':x).replace(/[→⟶]/g,'->').replace(/[‐‑]/g,'-').replace(/[^\x20-\x7E -ÿ–—‘’“”•·…]/g,'');
- const ink=[24,33,48],muted=[96,110,130],line=[214,221,230];
- const need=h=>{if(y+h>H-18){doc.addPage();y=M}};
- const text=(s,{size=10,bold=false,color=ink,gap=1.6,indent=0,width=TW}={})=>{doc.setFont('helvetica',bold?'bold':'normal');doc.setFontSize(size);doc.setTextColor(...color);
-  const L=doc.splitTextToSize(clean(s),width-indent),lh=size*.42;L.forEach(l=>{need(lh);doc.text(l,M+indent,y+lh*.8);y+=lh});y+=gap};
- const rule=(g=4)=>{need(g*2);y+=g/2;doc.setDrawColor(...line);doc.setLineWidth(.3);doc.line(M,y,W-M,y);y+=g};
- const hexRgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
- const tag=(label,hex,x,yy,filled=true)=>{doc.setFontSize(7.5);doc.setFont('helvetica','bold');const w=doc.getTextWidth(label)+3.2;
-  if(filled){doc.setFillColor(...hexRgb(hex));doc.rect(x,yy-3.1,w,4.2,'F');doc.setTextColor(19,23,31)}else{doc.setDrawColor(...muted);doc.rect(x,yy-3.1,w,4.2);doc.setTextColor(...muted)}
-  doc.text(label,x+1.6,yy);return w};
+ const cap1=x=>x?x[0].toUpperCase()+x.slice(1):x;
+ const C={navy:[40,50,70],deep:[29,36,48],acc:[255,140,0],ink:[27,33,44],muted:[92,106,128],line:[214,221,230],t1:[236,242,249],t2:[214,227,242],t3:[163,195,228],t4:[96,146,200],t5:[58,116,184]};
+ const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+ // ---------- geometry for each layout: the text column stays about 60–70 characters wide
+ const G={A:{col:{x:64,w:116},lab:{x:18,w:38},top:44},B:{col:{x:18,w:118},side:{x:146,w:46},top:0},C:{col:{x:45,w:120},top:62}}[layout];
+ let col=G.col,y=G.top||20;
+ const need=h=>{if(y+h>H-20){doc.addPage();y=layout==='B'?20:layout==='C'?26:24;pageHead()}};
+ const text=(s,{size=10,st='normal',color=C.ink,gap=1.6,indent=0,x=null,w=null,lh=1.42}={})=>{font(st);doc.setFontSize(size);doc.setTextColor(...color);
+  const X=(x==null?col.x:x)+indent,Wd=(w==null?col.w:w)-indent,L=doc.splitTextToSize(clean(s),Wd),l=size*.3528*lh;
+  L.forEach(r=>{need(l);doc.text(r,X,y+l*.78);y+=l});y+=gap};
+ const tag=(label,hex,x,yy,filled=true)=>{doc.setFontSize(7.5);font('bold');const w=doc.getTextWidth(label)+3.4;
+  if(filled){doc.setFillColor(...rgb(hex));doc.roundedRect(x,yy-3.2,w,4.4,.6,.6,'F');doc.setTextColor(19,23,31)}else{doc.setDrawColor(...C.muted);doc.setLineWidth(.25);doc.roundedRect(x,yy-3.2,w,4.4,.6,.6);doc.setTextColor(...C.muted)}
+  doc.text(label,x+1.7,yy);return w};
+ const mark=(x,yy,r,light)=>{ // the Strata mark: orbs inside orbs
+  const ring=light?[[1,C.t3],[.7,C.t4],[.42,C.t1]]:[[1,C.t3],[.7,C.t5],[.42,C.navy]];ring.forEach(([k,c])=>{doc.setFillColor(...c);doc.circle(x,yy,r*k,'F')});doc.setFillColor(...C.acc);doc.circle(x,yy,r*.16,'F')};
+ const word=(x,yy,size,color)=>{font('bold');doc.setFontSize(size);doc.setTextColor(...color);doc.setCharSpace(size*.06);doc.text('STRATA',x,yy);doc.setCharSpace(0)};
  const relLine=i=>{const r=Rr[i];return`${nm(r.a)}, ${r.l}, ${nm(r.b)}${r.det?` (${r.det})`:''} · ${r.src}`};
- const now=new Date();
- // masthead
- doc.setFillColor(40,50,70);doc.rect(0,0,W,12,'F');doc.setFont('helvetica','bold');doc.setFontSize(9);doc.setTextColor(255,255,255);doc.text('STRATA',M,7.8);
- doc.setFont('helvetica','normal');doc.text('Fact sheet',W-M,7.8,{align:'right'});y=22;
- text('For your consideration',{size:20,bold:true,gap:2});
- text(t.pins.map(p=>`${p.e.name} (${cap(NAMES[p.e.t]||p.e.t)}${p.e.c?`, ${p.e.c}`:''})`).join(' · '),{size:11,gap:1.5});
- text(`${t.pins.length} pinned · ${t.rels.length} joining ${t.rels.length===1?'relationship':'relationships'} · centre of the map: ${nm(st.origin)} at ${st.deg} ${st.deg===1?'degree':'degrees'} · generated ${now.toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})}`,{size:8.5,color:muted,gap:1});
- text('Computed from this prototype\'s fictional dataset. Nothing recorded is not the same as nothing there: the data has gaps.',{size:8.5,color:muted,gap:3});
- // figures
- const nNow=qs.filter(q=>q.a==='now').length,fig=[[sig.obs.length,sig.obs.length===1?'thing to look at':'things to look at'],[nNow,nNow===1?'question you can answer now':'questions you can answer now'],[sig.checked.length,sig.checked.length===1?'check with nothing found':'checks with nothing found']];
- need(18);const fw=(TW-8)/3;fig.forEach(([n,l],i)=>{const x=M+i*(fw+4);doc.setFillColor(238,242,247);doc.rect(x,y,fw,15,'F');doc.setFont('helvetica','normal');doc.setFontSize(16);doc.setTextColor(...ink);doc.text(String(n),x+3,y+7);doc.setFontSize(8);doc.setTextColor(...muted);doc.text(clean(l[0].toUpperCase()+l.slice(1)),x+3,y+12)});y+=20;
- // Strata's reading, if asked
- if(ai&&ai.state==='done'){rule();text("Strata's reading",{size:13,bold:true,gap:1});text('Written by Strata (powered by Claude) from the cited links only; check before relying on it.',{size:8.5,color:muted,gap:2});
-  if(ai.r.summary)text(ai.r.summary,{size:10.5,gap:2});ai.r.observations.forEach(o=>{text('• '+o.text+(o.confidence?` [${o.confidence}]`:''),{size:10,indent:2,gap:1})});y+=2}
- // observations
- rule();text('Observations',{size:15,bold:true,gap:1});text(`${sig.obs.length} of 10 checks found something`,{size:9,color:muted,gap:3});
+ const now=new Date(),when=now.toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+ const nNow=qs.filter(q=>q.a==='now').length;
+ const figs=[[sig.obs.length,sig.obs.length===1?'Thing to look at':'Things to look at'],[nNow,nNow===1?'Question you can answer now':'Questions you can answer now'],[sig.checked.length,sig.checked.length===1?'Check with nothing found':'Checks with nothing found']];
+ const pinsLine=t.pins.map(p=>`${p.e.name} (${cap(NAMES[p.e.t]||p.e.t)}${p.e.c?`, ${p.e.c}`:''})`).join(' · ');
+ const metaLine=`${t.pins.length} pinned · ${t.rels.length} joining ${t.rels.length===1?'relationship':'relationships'} · map centred on ${nm(st.origin)} at ${st.deg} ${st.deg===1?'degree':'degrees'}`;
+ // ---------- running head on later pages
+ function pageHead(){
+  if(layout==='A'){mark(22,12,3.2);word(28,13.6,8,C.navy);font('normal');doc.setFontSize(8);doc.setTextColor(...C.muted);doc.text('Fact sheet',W-18,13.6,{align:'right'});doc.setDrawColor(...C.line);doc.setLineWidth(.3);doc.line(18,18,W-18,18)}
+  if(layout==='B'){doc.setFillColor(...C.navy);doc.rect(0,0,W,10,'F');mark(22,5,2.6,true);word(27,6.6,7,[255,255,255]);col=G.col}
+  if(layout==='C'){[C.t1,C.t2,C.t3].forEach((c,i)=>{doc.setFillColor(...c);doc.rect(0,i*3,W,3,'F')});word(G.col.x,18,8,C.navy)}
+ }
+ // ---------- section head
+ const section=(title,sub)=>{need(22);
+  if(layout==='A'){y+=4;doc.setDrawColor(...C.acc);doc.setLineWidth(.6);doc.line(G.lab.x,y,G.lab.x+8,y);font('bold');doc.setFontSize(8);doc.setTextColor(...C.acc);doc.setCharSpace(.3);doc.text(title.toUpperCase(),G.lab.x,y+5.2);doc.setCharSpace(0);
+   if(sub){font('normal');doc.setFontSize(7.5);doc.setTextColor(...C.muted);doc.splitTextToSize(clean(sub),G.lab.w-2).forEach((l,i)=>doc.text(l,G.lab.x,y+9.5+i*3.4))}y+=2;return}
+  if(layout==='B'){y+=5;font('bold');doc.setFontSize(15);doc.setTextColor(...C.navy);doc.text(clean(title),col.x,y+5);y+=8;doc.setDrawColor(...C.acc);doc.setLineWidth(.7);doc.line(col.x,y,col.x+12,y);y+=3;if(sub)text(sub,{size:8.5,color:C.muted,gap:3});return}
+  if(layout==='C'){y+=6;doc.setFillColor(...C.t2);doc.rect(col.x,y,col.w,.8,'F');y+=5;font('light');doc.setFontSize(17);doc.setTextColor(...C.navy);doc.text(clean(title),col.x,y+5);y+=8;if(sub)text(sub,{size:8.5,color:C.muted,gap:3});return}
+ };
+ // ---------- first page head
+ if(layout==='A'){
+  mark(23,20,5.2);word(31,22.4,13,C.navy);font('normal');doc.setFontSize(8.5);doc.setTextColor(...C.muted);doc.text('Fact sheet',W-18,19,{align:'right'});doc.text(when,W-18,23.4,{align:'right'});
+  doc.setFillColor(...C.acc);doc.rect(18,30,W-36,1.1,'F');y=40;
+  font('bold');doc.setFontSize(8);doc.setTextColor(...C.acc);doc.setCharSpace(.3);doc.text('THE THREAD',G.lab.x,y+5);doc.setCharSpace(0);
+  text('For your consideration',{size:22,st:'bold',color:C.navy,gap:2.5,lh:1.2});text(pinsLine,{size:11,gap:1.5});text(metaLine,{size:8.5,color:C.muted,gap:1});
+  text('Computed from this prototype\'s fictional dataset. Nothing recorded is not the same as nothing there: the data has gaps.',{size:8.5,color:C.muted,gap:5});
+  // figures sit in the margin column, stacked, beside the opening of the report
+  need(30);const fy=y;figs.forEach(([n,l],i)=>{const x=col.x+i*(col.w/3);font('light');doc.setFontSize(24);doc.setTextColor(...C.navy);doc.text(String(n),x,fy+8);font('normal');doc.setFontSize(7.8);doc.setTextColor(...C.muted);doc.splitTextToSize(l,col.w/3-6).forEach((r,k)=>doc.text(r,x,fy+13+k*3.4));
+   if(i){doc.setDrawColor(...C.line);doc.setLineWidth(.3);doc.line(x-4,fy,x-4,fy+18)}});y=fy+24;
+ }
+ if(layout==='B'){
+  const bandH=88;doc.setFillColor(...C.navy);doc.rect(0,0,W,bandH,'F');
+  // faint strata rings in the band
+  [[40,C.deep],[29,[46,58,80]],[18,[54,69,96]],[8,[66,84,116]]].forEach(([r,c])=>{doc.setFillColor(...c);doc.circle(W-44,bandH/2,r,'F')});doc.setFillColor(...C.acc);doc.circle(W-44,bandH/2,1.6,'F');
+  mark(23,17,5.4,true);word(31,19.4,13,[255,255,255]);font('normal');doc.setFontSize(8.5);doc.setTextColor(190,204,222);doc.text('Fact sheet · '+when,W-18,19,{align:'right'});
+  y=32;font('bold');doc.setFontSize(24);doc.setTextColor(255,255,255);doc.text('For your consideration',18,y+8);y+=14;
+  text(pinsLine,{size:11,color:[255,255,255],gap:1.2,w:150,x:18});text(metaLine,{size:8.5,color:[190,204,222],gap:4,w:150,x:18});
+  const fy=Math.max(y,62);figs.forEach(([n,l],i)=>{const x=18+i*44;font('light');doc.setFontSize(22);doc.setTextColor(...C.acc);doc.text(String(n),x,fy+8);font('normal');doc.setFontSize(7.8);doc.setTextColor(215,226,240);doc.splitTextToSize(l,38).forEach((r,k)=>doc.text(r,x,fy+13+k*3.4))});
+  // side column on page 1: the key and a note on the data
+  let sy=bandH+12;const S=G.side;
+  font('bold');doc.setFontSize(8);doc.setTextColor(...C.acc);doc.setCharSpace(.3);doc.text('HOW FIRM IS IT',S.x,sy);doc.setCharSpace(0);sy+=5;
+  [['official','Firm','Rests on official records'],['media','Reported','Weakest link is media reporting'],['unconfirmed','Check','Depends on an unconfirmed or leaked link']].forEach(([k,l,d])=>{tag(l,CONF[k].c,S.x,sy+3);font('normal');doc.setFontSize(7.8);doc.setTextColor(...C.muted);doc.splitTextToSize(d,S.w).forEach((r,i)=>doc.text(r,S.x,sy+8+i*3.3));sy+=15});
+  sy+=3;font('bold');doc.setFontSize(8);doc.setTextColor(...C.acc);doc.setCharSpace(.3);doc.text('ABOUT THIS DATA',S.x,sy);doc.setCharSpace(0);sy+=4;
+  font('normal');doc.setFontSize(7.8);doc.setTextColor(...C.muted);doc.splitTextToSize('Computed from this prototype\'s fictional dataset. Nothing recorded is not the same as nothing there: the data has gaps. None of this is a finding of wrongdoing.',S.w).forEach((r,i)=>doc.text(r,S.x,sy+i*3.3));
+  y=bandH+6;
+ }
+ if(layout==='C'){
+  [C.t1,C.t2,C.t3,C.t4,C.t5].forEach((c,i)=>{doc.setFillColor(...c);doc.rect(0,i*5.2,W,5.2,'F')});
+  mark(G.col.x+5,38,5.2);word(G.col.x+13,40.4,13,C.navy);font('normal');doc.setFontSize(8.5);doc.setTextColor(...C.muted);doc.text('Fact sheet · '+when,G.col.x+G.col.w,40,{align:'right'});
+  y=50;font('light');doc.setFontSize(26);doc.setTextColor(...C.navy);doc.text('For your consideration',col.x,y+9);y+=15;
+  text(pinsLine,{size:11,gap:1.2});text(metaLine,{size:8.5,color:C.muted,gap:1});text('Computed from this prototype\'s fictional dataset. Nothing recorded is not the same as nothing there: the data has gaps.',{size:8.5,color:C.muted,gap:5});
+  need(26);const fy=y,fw=col.w/3;figs.forEach(([n,l],i)=>{const x=col.x+i*fw;doc.setFillColor(...[C.t1,C.t2,C.t1][i]);doc.rect(x,fy,fw-3,22,'F');font('light');doc.setFontSize(22);doc.setTextColor(...C.navy);doc.text(String(n),x+4,fy+9.5);font('normal');doc.setFontSize(7.6);doc.setTextColor(...C.muted);doc.splitTextToSize(l,fw-10).forEach((r,k)=>doc.text(r,x+4,fy+14.5+k*3.3))});y=fy+28;
+ }
+ // ---------- Strata's reading
+ if(ai&&ai.state==='done'){section("Strata's reading",'Written by Strata (powered by Claude) from the cited links only; check before relying on it.');
+  if(layout!=='A'){}if(ai.r.summary)text(ai.r.summary,{size:10.5,gap:2});ai.r.observations.forEach(o=>text('•  '+o.text+(o.confidence?` [${o.confidence}]`:''),{size:10,indent:2,gap:1.2}));y+=2}
+ // ---------- observations
+ section('Observations',`${sig.obs.length} of 10 checks found something`);
  if(!sig.obs.length)text('Nothing stood out in the ten checks.',{size:10,gap:2});
- sig.obs.forEach(o=>{need(22);const c=CONF[o.conf],y0=y;
-  doc.setFont('helvetica','bold');doc.setFontSize(11.5);const tw=TW-22;const tl=doc.splitTextToSize(clean(o.title),tw);doc.setTextColor(...ink);tl.forEach((l,i)=>doc.text(l,M+3,y+4.2+i*5));
-  tag(c.t[0].toUpperCase()+c.t.slice(1),c.c,W-M-doc.getTextWidth(c.t)-6,y+4);y+=tl.length*5+1.5;
-  text(o.text,{size:10,indent:3,gap:1.2});
-  if(WHY[o.kind])text('Why it matters: '+WHY[o.kind],{size:9,color:muted,indent:3,gap:1.2});
-  text(`Cited ${o.cites.length===1?'link':'links'}:`,{size:8.5,bold:true,color:muted,indent:3,gap:.4});
-  o.cites.slice(0,8).forEach(i=>text(relLine(i),{size:8.5,color:muted,indent:6,gap:.3}));
-  if(o.cites.length>8)text(`and ${o.cites.length-8} more`,{size:8.5,color:muted,indent:6,gap:.3});
-  doc.setDrawColor(...hexRgb(c.c));doc.setLineWidth(.8);doc.line(M,y0+1,M,Math.max(y0+6,y-1));doc.setLineWidth(.3);y+=4});
- if(sig.checked.length){text(`Checked, nothing found (${sig.checked.length})`,{size:10,bold:true,gap:1});sig.checked.forEach(c=>text('• '+c[0].toUpperCase()+c.slice(1),{size:9,color:muted,indent:2,gap:.4}));y+=3}
- // deep dive
- rule();text('Deep dive',{size:15,bold:true,gap:1});text('Questions to take further, answerable first',{size:9,color:muted,gap:3});
- qsorted.forEach(q=>{need(14);const done=st.ddDone&&st.ddDone.has(q.q);doc.setDrawColor(...muted);doc.rect(M+.5,y+1,3.2,3.2);if(done){doc.setFont('helvetica','bold');doc.setFontSize(8);doc.setTextColor(...ink);doc.text('x',M+1.3,y+3.8)}
-  text(q.q,{size:10,indent:6,gap:.8});const w=tag(ANS[q.a][0].toUpperCase()+ANS[q.a].slice(1),q.a==='now'?'#3ecf8e':'#ffb547',M+6,y+3,q.a!=='needs');
-  doc.setFont('helvetica','normal');doc.setFontSize(8.5);doc.setTextColor(...muted);doc.text(clean(`${q.d[0].toUpperCase()+q.d.slice(1)} · data: ${q.s}`),M+8+w,y+3);y+=7});
- // the thread's links
- if(t.rels.length){rule();text("The thread's relationships",{size:13,bold:true,gap:2});t.rels.slice(0,40).forEach(r=>text('• '+relLine(r.i),{size:9,indent:2,gap:.4}));if(t.rels.length>40)text(`and ${t.rels.length-40} more`,{size:9,color:muted,indent:2})}
- // footers
- const n=doc.getNumberOfPages();for(let i=1;i<=n;i++){doc.setPage(i);doc.setFont('helvetica','normal');doc.setFontSize(7.5);doc.setTextColor(...muted);
-  doc.text('Strata · fact sheet · fictional prototype data · not a finding of wrongdoing',M,H-9);doc.text(`Page ${i} of ${n}`,W-M,H-9,{align:'right'})}
+ sig.obs.forEach(o=>{const c=CONF[o.conf],hex=c.c;need(26);const y0=y,pad=layout==='C'?4:3;
+  const draw=()=>{font('bold');doc.setFontSize(11.5);doc.setTextColor(...C.navy);const tl=doc.splitTextToSize(clean(o.title),col.w-pad-24);tl.forEach((l,i)=>doc.text(l,col.x+pad,y+(layout==='C'?6:4.2)+i*5));
+   const lw=(font('bold'),doc.setFontSize(7.5),doc.getTextWidth(cap1(c.t))+3.4);tag(cap1(c.t),hex,col.x+col.w-lw-(layout==='C'?3:0),y+(layout==='C'?5.6:4));y+=tl.length*5+(layout==='C'?3.5:1.5);
+   text(o.text,{size:10,indent:pad,gap:1.2,w:col.w-(layout==='C'?3:0)});
+   if(WHY[o.kind])text('Why it matters: '+WHY[o.kind],{size:9,color:C.muted,indent:pad,gap:1.2,w:col.w-(layout==='C'?3:0)});
+   text(`Cited ${o.cites.length===1?'link':'links'}`,{size:8,st:'bold',color:C.muted,indent:pad,gap:.3});
+   o.cites.slice(0,8).forEach(i=>text(relLine(i),{size:8,color:C.muted,indent:pad+2,gap:.2,w:col.w-(layout==='C'?3:0)}));
+   if(o.cites.length>8)text(`and ${o.cites.length-8} more`,{size:8,color:C.muted,indent:pad+2,gap:.2})};
+  const p0=doc.getNumberOfPages();draw();
+  const samePage=doc.getNumberOfPages()===p0;
+  if(samePage){if(layout==='C'){/* card tint drawn under: redraw by layering a light frame */doc.setDrawColor(...C.t2);doc.setLineWidth(.35);doc.rect(col.x,y0,col.w,y-y0+2.5)}
+   doc.setFillColor(...rgb(hex));doc.rect(col.x,y0+(layout==='C'?0:1),layout==='C'?1.4:.9,Math.max(6,y-y0-(layout==='C'?-2.5:1)),'F')}
+  y+=layout==='C'?7:4.5});
+ if(sig.checked.length){need(14);text(`Checked, nothing found (${sig.checked.length})`,{size:9.5,st:'bold',color:C.navy,gap:1});sig.checked.forEach(c=>text('•  '+cap1(c),{size:8.5,color:C.muted,indent:2,gap:.3}));y+=3}
+ // ---------- deep dive
+ section('Deep dive','Questions to take further, answerable first');
+ qsorted.forEach(q=>{need(15);const done=st.ddDone&&st.ddDone.has(q.q);doc.setDrawColor(...C.muted);doc.setLineWidth(.3);doc.roundedRect(col.x+.5,y+1.2,3.2,3.2,.5,.5);
+  if(done){doc.setDrawColor(...C.navy);doc.setLineWidth(.5);doc.line(col.x+1.2,y+2.9,col.x+2,y+3.8);doc.line(col.x+2,y+3.8,col.x+3.2,y+1.8)}
+  text(q.q,{size:10,indent:6,gap:.8});const w=tag(cap1(ANS[q.a]),q.a==='now'?'#3ecf8e':'#ffb547',col.x+6,y+3,q.a!=='needs');
+  font('normal');doc.setFontSize(8);doc.setTextColor(...C.muted);doc.text(clean(`${cap1(q.d)} · data: ${q.s}`).slice(0,90),col.x+8+w,y+3);y+=7.5});
+ // ---------- the thread's relationships
+ if(t.rels.length){section("The thread's relationships",`${t.rels.length} ${t.rels.length===1?'link joins':'links join'} the pinned entities`);t.rels.slice(0,40).forEach(r=>text('•  '+relLine(r.i),{size:8.5,indent:2,gap:.3}));if(t.rels.length>40)text(`and ${t.rels.length-40} more`,{size:8.5,color:C.muted,indent:2})}
+ // ---------- footers
+ const n=doc.getNumberOfPages();for(let i=1;i<=n;i++){doc.setPage(i);font('normal');doc.setFontSize(7.5);doc.setTextColor(...C.muted);
+  if(layout==='A'){doc.setDrawColor(...C.line);doc.setLineWidth(.3);doc.line(18,H-14,W-18,H-14)}
+  const fx=layout==='C'?G.col.x:18,fr=layout==='C'?G.col.x+G.col.w:W-18;
+  doc.text('Strata · Fact sheet · fictional prototype data · not a finding of wrongdoing',fx,H-9);doc.text(`${i} / ${n}`,fr,H-9,{align:'right'})}
  return doc;
 }
 
